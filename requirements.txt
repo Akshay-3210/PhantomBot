@@ -1,8 +1,8 @@
-streamlit
-Authlib>=1.3.2
+streamlit[auth]>=1.66.0
 python-dotenv
 psycopg2-binary
 bcrypt
+pydantic
 langchain-core
 langchain-groq
 langgraph
