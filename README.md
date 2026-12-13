@@ -1,108 +1,126 @@
-# YouTube RAG Chatbot
+# Chatbot with Persistent Chat History
 
-![YouTube RAG Chatbot screenshot](image.png)
-
-A secure Streamlit application where users can register or log in, load a
-YouTube video, and ask questions from its transcript using RAG.
+A Streamlit chatbot with account registration, email OTP verification, Google sign-in, and per-user conversation history. LangGraph runs the chat flow and stores checkpoints in PostgreSQL.
 
 ## Features
 
-- Email/OTP login and Google OIDC login
-- YouTube transcript loading, with a paste-in option when Cloud requests are blocked
-- ChromaDB vector search and Gemini chat/embedding models
-- Answers restricted to the selected video's transcript
-- Local transcript seeding with `ytchatbot/seed.py`
+- Register and log in with email and password
+- Verify an email address with a short-lived OTP, or request a new OTP
+- Optional Google sign-in
+- Stream responses from Groq's `openai/gpt-oss-20b` model
+- Save each conversation as a LangGraph thread in PostgreSQL
+- List, reopen, and delete the signed-in user's threads
+- Store thread ownership separately so users only access their own conversations
 
-## Tech stack
+> The current chatbot is a general chat assistant. Resume upload and resume-grounded retrieval are not implemented yet.
 
-Streamlit, LangChain, ChromaDB Cloud, Gemini, PostgreSQL/Neon, and Google OIDC.
+## Stack
 
-## Setup
+Python, Streamlit, LangGraph, LangChain Groq, PostgreSQL, Psycopg, bcrypt, and SMTP email delivery.
+
+## Run locally
 
 ### 1. Clone the repository
 
 ```bash
-git clone https://github.com/Akshay-3210/YouTube-RAG-Chatbot.git
-cd YouTube-RAG-Chatbot
+git clone https://github.com/Akshay-3210/Chatbot_With_Resume-Chathistory_features.git
+cd Chatbot_With_Resume-Chathistory_features
 ```
 
-### 2. Create and activate a virtual environment
+### 2. Create a virtual environment and install packages
 
 ```bash
-python -m venv venv
+python -m venv .venv
 ```
 
-On Windows PowerShell:
+Activate it on Windows PowerShell:
 
 ```powershell
-.\venv\Scripts\Activate
+.\.venv\Scripts\Activate.ps1
 ```
 
 On macOS or Linux:
 
 ```bash
-source venv/bin/activate
+source .venv/bin/activate
 ```
 
-### 3. Install dependencies
+Then install dependencies:
 
 ```bash
 pip install -r requirements.txt
 ```
 
-### 4. Configure Neon and SMTP credentials
+### 3. Configure environment variables
 
-Create a `.env` file inside the `streamlit` folder:
+Create a `.env` file in the repository root:
 
 ```env
-DATABASE_URL="postgresql://USERNAME:PASSWORD@HOST/DATABASE?sslmode=require"
+DATABASE_URL="postgresql://USER:PASSWORD@HOST/DATABASE?sslmode=require"
+GROQ_API_KEY="your-groq-api-key"
 SMTP_EMAIL="your-email@gmail.com"
 SMTP_PASSWORD="your-gmail-app-password"
 ```
 
-- Get `DATABASE_URL` from your [Neon](https://neon.tech) project dashboard.
-- For Gmail, use a [Google App Password](https://myaccount.google.com/apppasswords), not your normal Gmail password.
-- Never commit `.env` to GitHub.
+The database URL must point to the PostgreSQL database used by both authentication and LangGraph checkpoints. For Gmail SMTP, use an App Password. Keep `.env` private; it is excluded by `.gitignore`.
 
-### 5. Configure YouTube chatbot credentials
+### 4. Create the authentication and thread tables
 
-Copy `ytchatbot/.env.example` to `ytchatbot/.env`, then add your Gemini API key
-and Chroma credentials:
+Run this SQL once in the target PostgreSQL database. The `user_id` types must match `users.id`.
 
-```bash
-cp ytchatbot/.env.example ytchatbot/.env
+```sql
+CREATE TABLE IF NOT EXISTS users (
+    id BIGSERIAL PRIMARY KEY,
+    name TEXT NOT NULL,
+    email TEXT NOT NULL UNIQUE,
+    password_hash TEXT,
+    google_id TEXT UNIQUE,
+    email_verified BOOLEAN NOT NULL DEFAULT FALSE
+);
+
+CREATE TABLE IF NOT EXISTS email_verifications (
+    id BIGSERIAL PRIMARY KEY,
+    user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    otp_hash TEXT NOT NULL,
+    expires_at TIMESTAMPTZ NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    used BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS email_verifications_user_created_idx
+    ON email_verifications (user_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS chat_threads (
+    thread_id TEXT PRIMARY KEY,
+    user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS chat_threads_user_created_idx
+    ON chat_threads (user_id, created_at DESC);
 ```
 
-This file is separate from `.env`: `.env` contains database/SMTP values and
-`ytchatbot/.env` contains Gemini and Chroma values.
+On startup, `PostgresSaver.setup()` creates or updates LangGraph's checkpoint tables (`checkpoints`, `checkpoint_blobs`, `checkpoint_writes`, and `checkpoint_migrations`).
 
-### 6. Configure Google OIDC login
+### 5. Optional: configure Google sign-in
 
 Create `.streamlit/secrets.toml`:
 
 ```toml
 [auth]
 redirect_uri = "http://localhost:8501/oauth2callback"
-cookie_secret = "generate-a-long-random-secret"
+cookie_secret = "a-long-random-secret"
 client_id = "your-google-oauth-client-id"
 client_secret = "your-google-oauth-client-secret"
 server_metadata_url = "https://accounts.google.com/.well-known/openid-configuration"
 ```
 
-In Google Cloud Console:
+Add `http://localhost:8501/oauth2callback` as an authorized redirect URI in the Google OAuth client. Keep `secrets.toml` private; it is excluded by `.gitignore`. Email/password login works without Google OAuth configuration.
 
-1. Create an OAuth 2.0 Client ID.
-2. Add this authorized redirect URI:
+### 6. Start the app
 
-   ```text
-   http://localhost:8501/oauth2callback
-   ```
-
-3. Copy the Client ID and Client Secret into `.streamlit/secrets.toml`.
-
-Never commit `.streamlit/secrets.toml` to GitHub.
-
-### 7. Run the app locally
+Run from the repository root:
 
 ```bash
 streamlit run app.py
@@ -110,40 +128,13 @@ streamlit run app.py
 
 Open `http://localhost:8501` in your browser.
 
-## Deploy on Streamlit Community Cloud
+## Database model
 
-1. Deploy the repository with `app.py` as the main file.
-2. In **App settings → Secrets**, add all values from both local `.env` files
-   and the Google OIDC configuration. Use TOML format:
+- `users.id` identifies the account.
+- `chat_threads.user_id` maps a thread to its owner.
+- `chat_threads.thread_id` is the same ID LangGraph stores in its checkpoint tables.
+- LangGraph checkpoint tables store conversation state; `chat_threads` provides user ownership.
 
-```toml
-DATABASE_URL = "your-neon-database-url"
-SMTP_EMAIL = "your-email@gmail.com"
-SMTP_PASSWORD = "your-gmail-app-password"
-GOOGLE_API_KEY = "your-gemini-api-key"
-CHROMA_API_KEY = "your-chroma-api-key"
-CHROMA_TENANT = "your-chroma-tenant"
-CHROMA_DATABASE = "your-chroma-database"
+## License
 
-[auth]
-redirect_uri = "https://your-app.streamlit.app/oauth2callback"
-cookie_secret = "a-long-random-secret"
-client_id = "your-google-oauth-client-id"
-client_secret = "your-google-oauth-client-secret"
-server_metadata_url = "https://accounts.google.com/.well-known/openid-configuration"
-```
-
-3. In Google Cloud Console, add this exact value as an **Authorized redirect
-   URI** (replace it with your deployed app URL):
-
-```text
-https://your-app.streamlit.app/oauth2callback
-```
-
-`Authlib` is listed in `requirements.txt` because Streamlit requires it for
-`st.login()`.
-
-The app uses Gemini Developer API free-tier models for chat and embeddings.
-Free-tier quotas are limited and can change. Keep the Google AI Studio project
-on the free tier (do not attach paid billing) to avoid API charges. Google says
-free-tier API content may be used to improve its products.
+This project is licensed under the MIT License. See [LICENSE](LICENSE).

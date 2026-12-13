@@ -1,7 +1,7 @@
 from db import get_connection
 import bcrypt
 import secrets
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta,timezone
 import smtplib
 from email.message import EmailMessage
 from dotenv import load_dotenv
@@ -95,7 +95,7 @@ def save_otp(user_id, otp):
         otp.encode(),
         bcrypt.gensalt()
     ).decode()
-    expires_at = datetime.now() + timedelta(minutes=10)
+    expires_at = datetime.now(timezone.utc) + timedelta(minutes=10)
     conn = get_connection()
     cur = conn.cursor()
     try:
@@ -132,7 +132,7 @@ def verify_otp(user_id, otp):
         otp_id, otp_hash, expires_at, attempts, used = row
         if used:
             return False
-        if datetime.now() > expires_at:
+        if datetime.now(timezone.utc) > expires_at:
             return False
         if attempts >= 5:
             return False
@@ -235,6 +235,35 @@ def login_user(email, password):
             "email": email
         }
 
+    finally:
+        cur.close()
+        conn.close()
+
+def get_user_id_by_email(email):
+    conn=get_connection()
+    cur=conn.cursor()
+    try:
+        cur.execute(
+            "select id from users where email=%s",(email.strip(),),
+        )
+        row=cur.fetchone()
+        return row[0] if row else None
+    finally:
+        cur.close()
+        conn.close()
+
+def get_unverified_user_id_by_email(email):
+    conn=get_connection()
+    cur=conn.cursor()
+    try:
+        cur.execute(
+            """
+            select id from users where email=%s and email_verified=FALSE
+            """,
+            (email.strip(),),
+        )
+        row=cur.fetchone()
+        return row[0] if row else None
     finally:
         cur.close()
         conn.close()
