@@ -1,4 +1,4 @@
-# Chatbot with Persistent Chat History
+# Chatbot with Chat History
 
 A Streamlit chatbot with account registration, email OTP verification, Google sign-in, and per-user conversation history. LangGraph runs the chat flow and stores checkpoints in PostgreSQL.
 
@@ -12,7 +12,10 @@ A Streamlit chatbot with account registration, email OTP verification, Google si
 - List, reopen, and delete the signed-in user's threads
 - Store thread ownership separately so users only access their own conversations
 
-> The current chatbot is a general chat assistant. Resume upload and resume-grounded retrieval are not implemented yet.
+## Planned features
+
+- Upload and use files in conversations
+- Add image-generation tools
 
 ## Stack
 
